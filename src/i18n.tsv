@@ -391,3 +391,39 @@ Ver detalle	Show details	Voir le détail
 Copiar detalle	Copy details	Copier le détail
 Copia el registro para pegarlo en un reporte	Copies the log to paste into a report	Copie le journal pour le coller dans un rapport
 Sin registro.	No log.	Aucun journal.
+Abrir este cacerts	Open this cacerts	Ouvrir ce cacerts
+Abrir la carpeta	Open the folder	Ouvrir le dossier
+Arquitectura	Architecture	Architecture
+Copiar la ruta	Copy the path	Copier le chemin
+El cacerts es el que trajo este Java: no se ha tocado.	The cacerts is the one this Java shipped with: it has not been touched.	Le cacerts est celui fourni avec ce Java : il n’a pas été modifié.
+El cacerts se modificó después de publicarse este Java: alguien le agregó o quitó certificados (o lo actualizó el sistema).	The cacerts was modified after this Java was released: someone added or removed certificates (or the system updated it).	Le cacerts a été modifié après la sortie de ce Java : quelqu’un a ajouté ou retiré des certificats (ou le système l’a mis à jour).
+Es el Java de la variable JAVA_HOME	It is the Java in the JAVA_HOME variable	C’est le Java de la variable JAVA_HOME
+Es el que se ejecuta al escribir «java» en una terminal	It is the one that runs when you type «java» in a terminal	C’est celui qui s’exécute quand on tape « java » dans un terminal
+Fabricante desconocido	Unknown vendor	Éditeur inconnu
+Inspeccionar los Java…	Inspect the Javas…	Inspecter les Java…
+Inspeccionar…	Inspect…	Inspecter…
+Instalado en	Installed in	Installé dans
+Java instalados	Installed Javas	Java installés
+Java publicado · {d}	Java released · {d}	Java publié · {d}
+Modificado	Modified	Modifié
+Permisos	Permissions	Droits
+Publicada	Released	Publiée
+Solo para ejecutar programas (sin javac)	Only for running programs (no javac)	Seulement pour exécuter des programmes (sans javac)
+Tamaño	Size	Taille
+También lo usan	Also used by	Aussi utilisé par
+Tiene más de 6 meses: puede que le falten autoridades recientes.	It is more than 6 months old: it may lack recent authorities.	Il a plus de 6 mois : il peut manquer des autorités récentes.
+Tiene más de un año: puede que le falten autoridades recientes y que conserve otras ya retiradas. Actualizar Java lo renueva.	It is more than a year old: it may lack recent authorities and keep others already withdrawn. Updating Java renews it.	Il a plus d’un an : il peut manquer des autorités récentes et en garder d’autres déjà retirées. Mettre Java à jour le renouvelle.
+Trae el compilador (javac)	Includes the compiler (javac)	Inclut le compilateur (javac)
+Versión	Version	Version
+Versión con soporte largo	Long-term support version	Version à support long
+Versión, fabricante, carpeta de instalación y fecha del cacerts de cada Java	Version, vendor, installation folder and cacerts date of each Java	Version, éditeur, dossier d’installation et date du cacerts de chaque Java
+ayer	yesterday	hier
+cacerts · {d}	cacerts · {d}	cacerts · {d}
+hace {n} años	{n} years ago	il y a {n} ans
+hace {n} días	{n} days ago	il y a {n} jours
+hace {n} meses	{n} months ago	il y a {n} mois
+hoy	today	aujourd’hui
+no se pudo leer con «changeit»	could not be read with «changeit»	illisible avec « changeit »
+solo lectura: al guardar se pedirán permisos de administrador	read-only: saving will ask for administrator rights	lecture seule : l’enregistrement demandera les droits d’administrateur
+tu usuario puede modificarlo	your user can modify it	votre utilisateur peut le modifier
+{l} es un enlace a este archivo	{l} is a link to this file	{l} est un lien vers ce fichier

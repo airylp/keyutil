@@ -165,6 +165,8 @@ enum Next {
 
 enum Dialog {
     Settings,
+    /// Inspector de los Java instalados: el elegido y los detalles de cada uno.
+    Javas { picked: usize, details: Vec<crate::java::Details> },
     Password { path: PathBuf, data: Vec<u8>, input: String, error: Option<String>, show: bool, focus: bool },
     Add(Box<AddDialog>),
     Compare(Box<Compare>),
@@ -732,6 +734,7 @@ impl App {
                 self.pick(Pick::Open, &ctx);
             }
             let mut open = None;
+            let mut inspect = false;
             // La flecha se pinta: «▾»/«⏷» no están en todas las fuentes (cuadro en Windows).
             let java = ui.menu_button(RichText::new(format!("{}    ", t!("Java"))), |ui| {
                 if self.java.is_empty() {
@@ -761,6 +764,10 @@ impl App {
                     }
                 }
                 ui.separator();
+                if !self.java.is_empty() && ui.add(IconButton::new(Icon::Detail, Tone::Tool).label(t!("Inspeccionar los Java…"))).on_hover_text(t!("Versión, fabricante, carpeta de instalación y fecha del cacerts de cada Java")).clicked() {
+                    inspect = true;
+                    ui.close();
+                }
                 if ui.button(t!("Buscar otra vez")).clicked() {
                     self.java = crate::java::find();
                 }
@@ -772,6 +779,9 @@ impl App {
             ui.painter().add(eframe::egui::Shape::convex_polygon(vec![pos2(c.x - h * 1.3, c.y - h * 0.6), pos2(c.x + h * 1.3, c.y - h * 0.6), pos2(c.x, c.y + h * 0.9)], color, Stroke::NONE));
             if let Some(p) = open {
                 self.open_path(p);
+            }
+            if inspect {
+                self.open_javas(0);
             }
             if ui.add(IconButton::new(Icon::New, Tone::File).label(t!("Nuevo"))).on_hover_text(t!("Crear un almacén vacío")).clicked() {
                 if self.doc.as_ref().is_some_and(|d| d.dirty) {
@@ -1327,6 +1337,7 @@ impl App {
         let mut open: Option<PathBuf> = None;
         let mut action: Option<usize> = None;
         let mut rescan = false;
+        let mut inspect = false;
         let view_h = ui.available_height();
         ScrollArea::vertical().id_salt("inicio").auto_shrink(false).show(ui, |ui| {
             let w = (ui.available_width() - 32.0).min(880.0);
@@ -1371,6 +1382,9 @@ impl App {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.add(IconButton::new(Icon::Reload, Tone::File).label(t!("Buscar otra vez"))).on_hover_text(t!("Vuelve a buscar los Java instalados")).clicked() {
                                 rescan = true;
+                            }
+                            if !self.java.is_empty() && ui.add(IconButton::new(Icon::Detail, Tone::Tool).label(t!("Inspeccionar…"))).on_hover_text(t!("Versión, fabricante, carpeta de instalación y fecha del cacerts de cada Java")).clicked() {
+                                inspect = true;
                             }
                         });
                     });
@@ -1422,6 +1436,9 @@ impl App {
             self.java = crate::java::find();
             self.store_info.clear();
             self.store_info_asked.clear();
+        }
+        if inspect {
+            self.open_javas(0);
         }
         match action {
             Some(0) => self.pick(Pick::Open, &ctx),
@@ -1740,6 +1757,17 @@ impl App {
                     }
                 }
                 keep &= open;
+            }
+            Dialog::Javas { picked, details } => {
+                let details = std::mem::take(details);
+                let (open, store) = self.javas_window(ctx, picked, &details);
+                if let Dialog::Javas { details: d2, .. } = &mut d {
+                    *d2 = details;
+                }
+                keep = open;
+                if let Some(path) = store {
+                    self.open_path(path);
+                }
             }
             Dialog::Error(msg) => {
                 let mut open = true;
@@ -2172,6 +2200,143 @@ impl App {
         open
     }
 
+    fn open_javas(&mut self, picked: usize) {
+        let details = self.java.iter().map(crate::java::details).collect();
+        self.dialog = Some(Dialog::Javas { picked: picked.min(self.java.len().saturating_sub(1)), details });
+    }
+
+    /// Inspector de Java: lista a la izquierda y ficha del elegido a la derecha (versión,
+    /// fabricante, carpeta, y una línea de tiempo con la publicación de Java y la última
+    /// modificación de su cacerts).
+    fn javas_window(&mut self, ctx: &Context, picked: &mut usize, details: &[crate::java::Details]) -> (bool, Option<PathBuf>) {
+        // Los datos de cada cacerts (nº de certificados, permisos) se leen en un hilo.
+        self.scan_store_info(ctx);
+        for (path, info) in self.store_info_ch.1.try_iter() {
+            self.store_info.insert(path, info);
+        }
+        let mut open = true;
+        let mut open_store = None;
+        let p = Paleta::del_tema(ctx.global_style().visuals.dark_mode);
+        Window::new(t!("Java instalados"))
+            .id(Id::NULL.with("inspector_java"))
+            .open(&mut open)
+            .default_size([920.0, 640.0])
+            .min_size([700.0, 420.0])
+            .resizable(true)
+            .collapsible(false)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                Panel::left("javas_lista").resizable(false).exact_size(270.0).show(ui, |ui| {
+                    ScrollArea::vertical().id_salt("javas_lista_s").auto_shrink([false, false]).show(ui, |ui| {
+                        for (i, (j, d)) in self.java.iter().zip(details).enumerate() {
+                            if java_row(ui, j, d, i == *picked).clicked() {
+                                *picked = i;
+                            }
+                        }
+                    });
+                });
+                CentralPanel::default().show(ui, |ui| {
+                    let (Some(j), Some(d)) = (self.java.get(*picked), details.get(*picked)) else { return };
+                    let info = self.store_info.get(&j.path).copied();
+                    ScrollArea::vertical().id_salt("javas_ficha").auto_shrink([false, false]).show(ui, |ui| {
+                        ui.add_space(6.0);
+                        // Cabecera: versión grande y fabricante.
+                        ui.horizontal(|ui| {
+                            version_badge(ui, d, 56.0);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&j.label).size(18.0).strong().color(p.texto));
+                                ui.label(RichText::new(d.vendor.clone().unwrap_or_else(|| t!("Fabricante desconocido").into())).color(p.apagado));
+                                ui.horizontal(|ui| {
+                                    if d.lts() {
+                                        crate::estilo::insignia(ui, "LTS", crate::estilo::color_tipo(ui, crate::estilo::Tipo::Exito)).on_hover_text(t!("Versión con soporte largo"));
+                                    }
+                                    if j.home.is_some() {
+                                        crate::estilo::insignia(ui, if d.jdk { "JDK" } else { "JRE" }, crate::estilo::color_tipo(ui, crate::estilo::Tipo::Info))
+                                            .on_hover_text(if d.jdk { t!("Trae el compilador (javac)") } else { t!("Solo para ejecutar programas (sin javac)") });
+                                    }
+                                    if d.java_home {
+                                        crate::estilo::insignia(ui, "JAVA_HOME", crate::estilo::acento()).on_hover_text(t!("Es el Java de la variable JAVA_HOME"));
+                                    }
+                                    if d.on_path {
+                                        crate::estilo::insignia(ui, "PATH", crate::estilo::acento()).on_hover_text(t!("Es el que se ejecuta al escribir «java» en una terminal"));
+                                    }
+                                });
+                            });
+                        });
+                        ui.add_space(12.0);
+                        crate::estilo::tarjeta(ui, t!("Java"), |ui| {
+                            Grid::new("java_datos").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                                let fila = |ui: &mut Ui, k: &str, v: String| {
+                                    ui.label(RichText::new(k).color(p.apagado));
+                                    ui.add(Label::new(v).wrap().selectable(true));
+                                    ui.end_row();
+                                };
+                                fila(ui, t!("Versión"), d.version.clone().unwrap_or_else(|| "—".into()));
+                                fila(ui, t!("Publicada"), d.released.clone().map(|r| format!("{r}  ·  {}", ago(d.released_ts().unwrap_or(0)))).unwrap_or_else(|| "—".into()));
+                                if let Some(a) = &d.arch {
+                                    fila(ui, t!("Arquitectura"), a.clone());
+                                }
+                                if !j.shared.is_empty() {
+                                    fila(ui, t!("También lo usan"), j.shared.join(", "));
+                                }
+                            });
+                            if let Some(h) = &j.home {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(t!("Instalado en")).color(p.apagado));
+                                ui.add(Label::new(RichText::new(h.display().to_string()).monospace().size(11.5)).wrap().selectable(true));
+                                ui.horizontal(|ui| {
+                                    if ui.small_button(t!("Abrir la carpeta")).clicked() {
+                                        crate::estilo::abrir(&h.display().to_string());
+                                    }
+                                    if ui.small_button(t!("Copiar la ruta")).clicked() {
+                                        ui.ctx().copy_text(h.display().to_string());
+                                    }
+                                });
+                            }
+                        });
+                        ui.add_space(10.0);
+                        crate::estilo::tarjeta(ui, "cacerts", |ui| {
+                            ui.add(Label::new(RichText::new(j.path.display().to_string()).monospace().size(11.5)).wrap().selectable(true));
+                            if let Some(l) = &j.link {
+                                ui.label(RichText::new(tf!("{l} es un enlace a este archivo", l = l.display())).small().color(p.apagado));
+                            }
+                            if let Some(m) = d.cacerts_modified {
+                                ui.add_space(8.0);
+                                timeline(ui, d.released_ts(), m);
+                            }
+                            ui.add_space(6.0);
+                            Grid::new("cacerts_datos").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                                let fila = |ui: &mut Ui, k: &str, v: String| {
+                                    ui.label(RichText::new(k).color(p.apagado));
+                                    ui.add(Label::new(v).wrap().selectable(true));
+                                    ui.end_row();
+                                };
+                                fila(ui, t!("Modificado"), d.cacerts_modified.map(|m| format!("{}  ·  {}", crate::cert::date_time(m), ago(m))).unwrap_or_else(|| "—".into()));
+                                match info.and_then(|i| i.count) {
+                                    Some(n) => fila(ui, t!("Certificados"), n.to_string()),
+                                    None if info.is_some() => fila(ui, t!("Certificados"), t!("no se pudo leer con «changeit»").into()),
+                                    None => fila(ui, t!("Certificados"), "…".into()),
+                                }
+                                if let Some(sz) = d.cacerts_size {
+                                    fila(ui, t!("Tamaño"), format!("{:.0} KB", sz as f64 / 1024.0));
+                                }
+                                if let Some(i) = info {
+                                    fila(ui, t!("Permisos"), if i.writable { t!("tu usuario puede modificarlo").into() } else { t!("solo lectura: al guardar se pedirán permisos de administrador").into() });
+                                }
+                            });
+                            ui.add_space(8.0);
+                            if ui.add(IconButton::new(Icon::Open, Tone::File).label(t!("Abrir este cacerts")).primary()).clicked() {
+                                open_store = Some(j.path.clone());
+                            }
+                        });
+                    });
+                });
+            });
+        (open && open_store.is_none(), open_store)
+    }
+
     fn about_window(&mut self, ctx: &Context) {
         if !self.show_about {
             return;
@@ -2277,6 +2442,9 @@ impl App {
             }
             if std::env::var_os("KEYUTIL_AJUSTES").is_some() {
                 self.dialog = Some(Dialog::Settings);
+            }
+            if let Some(i) = std::env::var("KEYUTIL_JAVAS").ok().and_then(|v| v.parse::<usize>().ok()) {
+                self.open_javas(i);
             }
             if std::env::var_os("KEYUTIL_GUARDAR_COMO").is_some() {
                 if let Some(d) = &self.doc {
@@ -2433,6 +2601,131 @@ impl eframe::App for App {
         self.screenshot_step(&ctx);
     }
 }
+/// «hoy», «hace 3 días», «hace 2 meses», «hace 4 años».
+fn ago(ts: i64) -> String {
+    let d = (cert::now() - ts).div_euclid(86_400);
+    match d {
+        i64::MIN..=0 => t!("hoy").into(),
+        1 => t!("ayer").into(),
+        2..=59 => tf!("hace {n} días", n = d),
+        60..=729 => tf!("hace {n} meses", n = d / 30),
+        _ => tf!("hace {n} años", n = d / 365),
+    }
+}
+
+/// Color de la versión: LTS con el acento, las demás en gris; las muy viejas en ámbar.
+fn version_color(ui: &Ui, d: &crate::java::Details) -> Color32 {
+    match d.major() {
+        Some(m) if m < 11 => crate::estilo::color_tipo(ui, crate::estilo::Tipo::Aviso),
+        Some(_) if d.lts() => crate::estilo::acento(),
+        Some(_) => Color32::from_gray(if ui.visuals().dark_mode { 150 } else { 120 }),
+        None => Paleta::de(ui).apagado,
+    }
+}
+
+/// Cuadro redondeado con la versión principal («21», «8»).
+fn version_badge(ui: &mut Ui, d: &crate::java::Details, side: f32) {
+    let (r, resp) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    let c = version_color(ui, d);
+    ui.painter().rect_filled(r, side * 0.22, c.gamma_multiply(if ui.visuals().dark_mode { 0.25 } else { 0.16 }));
+    ui.painter().rect_stroke(r, side * 0.22, Stroke::new(1.5, c), StrokeKind::Inside);
+    let txt = d.major().map(|m| m.to_string()).unwrap_or_else(|| "?".into());
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, txt, FontId::proportional(side * 0.42), c);
+    if let Some(v) = &d.version {
+        resp.on_hover_text(v);
+    }
+}
+
+/// Fila de la lista del inspector: versión, nombre, fabricante y marcas.
+fn java_row(ui: &mut Ui, j: &crate::java::Found, d: &crate::java::Details, picked: bool) -> Response {
+    let p = Paleta::de(ui);
+    let w = ui.available_width();
+    let (rect, r) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+    let v = ui.visuals();
+    if picked {
+        ui.painter().rect_filled(rect, 6.0, v.selection.bg_fill.gamma_multiply(if v.dark_mode { 0.7 } else { 0.55 }));
+        ui.painter().rect_filled(Rect::from_min_max(rect.min, pos2(rect.min.x + 3.0, rect.max.y)), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, crate::estilo::acento());
+    } else if r.hovered() {
+        ui.painter().rect_filled(rect, 6.0, v.widgets.hovered.weak_bg_fill);
+    }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 6.0))).layout(Layout::left_to_right(Align::Center)));
+    version_badge(&mut child, d, 34.0);
+    child.add_space(4.0);
+    child.vertical(|ui| {
+        ui.add(Label::new(RichText::new(&j.label).strong().color(p.texto)).truncate().selectable(false));
+        let mut sub = d.vendor.clone().unwrap_or_default();
+        if d.java_home {
+            sub = format!("{sub} · JAVA_HOME");
+        }
+        if d.on_path {
+            sub = format!("{sub} · PATH");
+        }
+        ui.add(Label::new(RichText::new(sub.trim_start_matches(" · ")).small().color(p.apagado)).truncate().selectable(false));
+    });
+    r
+}
+
+/// Línea de tiempo: cuándo se publicó este Java, cuándo se modificó su cacerts y hoy.
+/// Si el cacerts es mucho más nuevo que Java, alguien le agregó certificados; si es
+/// viejo, puede que le falten autoridades recientes.
+fn timeline(ui: &mut Ui, released: Option<i64>, modified: i64) {
+    let p = Paleta::de(ui);
+    let now = cert::now();
+    let start = released.unwrap_or(modified).min(modified);
+    let span = (now - start).max(86_400) as f32;
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 54.0), Sense::hover());
+    let bar = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 22.0), pos2(rect.right() - 8.0, rect.top() + 28.0));
+    let x = |t: i64| bar.left() + bar.width() * ((t - start) as f32 / span).clamp(0.0, 1.0);
+    // Antigüedad del cacerts: verde < 6 meses, ámbar < 1 año, rojo más.
+    let age_days = (now - modified) / 86_400;
+    let tipo = if age_days < 180 {
+        crate::estilo::Tipo::Exito
+    } else if age_days < 365 {
+        crate::estilo::Tipo::Aviso
+    } else {
+        crate::estilo::Tipo::Error
+    };
+    let c = crate::estilo::color_tipo(ui, tipo);
+    let painter = ui.painter();
+    painter.rect_filled(bar, 3.0, p.borde);
+    painter.rect_filled(Rect::from_min_max(pos2(x(modified), bar.top()), bar.max), 3.0, c.gamma_multiply(0.55));
+    let font = FontId::proportional(11.0);
+    let mark = |t: i64, label: String, above: bool, color: Color32| {
+        let cx = x(t);
+        painter.circle(pos2(cx, bar.center().y), 5.0, color, Stroke::new(2.0, p.tarjeta));
+        let align = if cx < bar.left() + 60.0 {
+            Align2::LEFT_CENTER
+        } else if cx > bar.right() - 60.0 {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::CENTER_CENTER
+        };
+        let y = if above { rect.top() + 8.0 } else { rect.bottom() - 10.0 };
+        painter.text(pos2(cx, y), align, label, font.clone(), p.apagado);
+    };
+    if let Some(r) = released {
+        mark(r, tf!("Java publicado · {d}", d = cert::date(r)), true, p.apagado);
+    }
+    mark(modified, tf!("cacerts · {d}", d = cert::date(modified)), false, c);
+    mark(now, t!("hoy").into(), released.is_none_or(|r| x(r) < bar.right() - 120.0), p.texto);
+    let msg = match released {
+        Some(r) if modified - r > 30 * 86_400 => t!("El cacerts se modificó después de publicarse este Java: alguien le agregó o quitó certificados (o lo actualizó el sistema)."),
+        Some(_) => t!("El cacerts es el que trajo este Java: no se ha tocado."),
+        None => "",
+    };
+    let edad = match tipo {
+        crate::estilo::Tipo::Exito => "",
+        crate::estilo::Tipo::Aviso => t!("Tiene más de 6 meses: puede que le falten autoridades recientes."),
+        _ => t!("Tiene más de un año: puede que le falten autoridades recientes y que conserve otras ya retiradas. Actualizar Java lo renueva."),
+    };
+    for m in [msg, edad] {
+        if !m.is_empty() {
+            ui.add(Label::new(RichText::new(m).small().color(p.apagado)).wrap());
+        }
+    }
+}
+
 /// Lo que se sabe de un almacén de la página inicial.
 #[derive(Clone, Copy, Debug)]
 struct StoreInfo {

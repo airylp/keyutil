@@ -10,6 +10,95 @@ pub struct Found {
     pub path: PathBuf,
     /// Otros JDK que usan el mismo archivo (enlaces, p. ej. Debian/Ubuntu).
     pub shared: Vec<String>,
+    /// Carpeta del JDK/JRE (`None` para el cacerts del sistema sin JDK).
+    pub home: Option<PathBuf>,
+    /// El `cacerts` del JDK es un enlace a `path` (se guarda dónde estaba el enlace).
+    pub link: Option<PathBuf>,
+}
+
+/// Lo que dice el inspector de un Java: archivo `release`, carpeta y su `cacerts`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details {
+    /// `JAVA_VERSION` («21.0.5», «1.8.0_412»).
+    pub version: Option<String>,
+    /// `IMPLEMENTOR` («Eclipse Adoptium», «Oracle Corporation»…).
+    pub vendor: Option<String>,
+    /// `JAVA_VERSION_DATE` («2024-10-15»).
+    pub released: Option<String>,
+    /// `OS_ARCH` («x86_64», «aarch64»).
+    pub arch: Option<String>,
+    /// Trae compilador (`bin/javac`): JDK; si no, JRE.
+    pub jdk: bool,
+    /// Es la carpeta de JAVA_HOME.
+    pub java_home: bool,
+    /// El `java` del PATH es este.
+    pub on_path: bool,
+    /// Última modificación del `cacerts` (segundos desde 1970).
+    pub cacerts_modified: Option<i64>,
+    pub cacerts_size: Option<u64>,
+}
+
+impl Details {
+    /// Versión principal: «1.8.0_412» → 8, «21.0.5» → 21.
+    pub fn major(&self) -> Option<u32> {
+        let v = self.version.as_deref()?;
+        let mut it = v.split(['.', '_', '-', '+']);
+        let first: u32 = it.next()?.parse().ok()?;
+        if first == 1 { it.next()?.parse().ok() } else { Some(first) }
+    }
+
+    /// Versión con soporte largo (LTS).
+    pub fn lts(&self) -> bool {
+        self.major().is_some_and(|m| matches!(m, 8 | 11 | 17 | 21 | 25) || (m > 25 && (m - 25) % 4 == 0))
+    }
+
+    /// `JAVA_VERSION_DATE` en segundos desde 1970 (mediodía UTC).
+    pub fn released_ts(&self) -> Option<i64> {
+        let d = self.released.as_deref()?;
+        let mut it = d.split('-').map(|x| x.parse::<i64>().ok());
+        let (y, m, dd) = (it.next()??, it.next()??, it.next()??);
+        // days_from_civil (Howard Hinnant).
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = (m + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + dd - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        Some((era * 146_097 + doe - 719_468) * 86_400 + 43_200)
+    }
+}
+
+/// Valor de una clave del archivo `release` (`CLAVE="valor"`).
+fn release_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty())
+}
+
+/// Reúne los detalles (lee archivos pequeños: se puede llamar desde la interfaz, pero
+/// mejor una vez por Java y guardarlos).
+pub fn details(f: &Found) -> Details {
+    let mut d = Details::default();
+    if let Ok(m) = std::fs::metadata(&f.path) {
+        d.cacerts_size = Some(m.len());
+        d.cacerts_modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|x| x.as_secs() as i64);
+    }
+    let Some(home) = &f.home else { return d };
+    if let Ok(text) = std::fs::read_to_string(home.join("release")) {
+        d.version = release_value(&text, "JAVA_VERSION");
+        d.vendor = release_value(&text, "IMPLEMENTOR");
+        d.released = release_value(&text, "JAVA_VERSION_DATE");
+        d.arch = release_value(&text, "OS_ARCH");
+    }
+    let exe = |n: &str| home.join("bin").join(if cfg!(windows) { format!("{n}.exe") } else { n.to_string() });
+    d.jdk = exe("javac").is_file();
+    let real_home = std::fs::canonicalize(home).unwrap_or(home.clone());
+    let same = |p: &Path| std::fs::canonicalize(p).is_ok_and(|r| r == real_home);
+    d.java_home = ["JAVA_HOME", "JDK_HOME"].iter().any(|v| std::env::var_os(v).is_some_and(|h| same(Path::new(&h))));
+    // ¿El `java` del PATH es de este Java? (siguiendo enlaces como /usr/bin/java → alternatives → JDK).
+    let name = if cfg!(windows) { "java.exe" } else { "java" };
+    if let Some(java) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|p| p.is_file())) {
+        d.on_path = std::fs::canonicalize(&java).is_ok_and(|r| r.starts_with(&real_home));
+    }
+    d
 }
 
 /// `cacerts` dentro de un JDK/JRE (Java 9+: lib/security; Java 8: jre/lib/security).
@@ -94,6 +183,8 @@ pub fn find() -> Vec<Found> {
             // El nombre principal es el del JDK que tiene el archivo de verdad (no un enlace).
             if !is_link && links[i] {
                 std::mem::swap(&mut out[i].label, &mut label);
+                out[i].home = Some(h.clone());
+                out[i].link = None;
                 links[i] = false;
             }
             if out[i].label != label && !out[i].shared.contains(&label) {
@@ -104,12 +195,12 @@ pub fn find() -> Vec<Found> {
         links.push(is_link);
         seen.push(real.clone());
         // Si es un enlace (Debian: /etc/ssl/certs/java/cacerts), se muestra el archivo real.
-        out.push(Found { label, path: real, shared: vec![] });
+        out.push(Found { label, path: real, shared: vec![], link: is_link.then_some(file), home: Some(h) });
     }
     // Linux: el cacerts del sistema aunque ningún JDK lo enlace.
     let system = PathBuf::from("/etc/ssl/certs/java/cacerts");
     if cfg!(target_os = "linux") && system.is_file() && !seen.iter().any(|s| *s == system) {
-        out.push(Found { label: t!("Sistema (ca-certificates-java)").into(), path: system, shared: vec![] });
+        out.push(Found { label: t!("Sistema (ca-certificates-java)").into(), path: system, shared: vec![], home: None, link: None });
     }
     out
 }
@@ -117,6 +208,17 @@ pub fn find() -> Vec<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versiones_y_fechas() {
+        let d = Details { version: Some("1.8.0_412".into()), released: Some("1970-01-02".into()), ..Default::default() };
+        assert_eq!(d.major(), Some(8));
+        assert_eq!(d.released_ts(), Some(86_400 + 43_200));
+        let d = Details { version: Some("23.0.1".into()), released: Some("2024-10-15".into()), ..Default::default() };
+        assert!(!d.lts());
+        assert_eq!(crate::cert::date(d.released_ts().unwrap()), "2024-10-15");
+        assert_eq!(release_value("IMPLEMENTOR=\"Eclipse Adoptium\"\nX=1", "IMPLEMENTOR").as_deref(), Some("Eclipse Adoptium"));
+    }
 
     #[test]
     fn finds_jdks_in_folder_and_dedupes_links() {
@@ -141,6 +243,11 @@ mod tests {
         let mine: Vec<_> = found.iter().filter(|f| f.path.starts_with(&d)).collect();
         assert_eq!(mine.len(), 1, "{found:?}");
         assert_eq!(mine[0].label, "temurin-21 (21.0.5)");
+        let det = details(mine[0]);
+        assert_eq!(det.version.as_deref(), Some("21.0.5"));
+        assert_eq!(det.major(), Some(21));
+        assert!(det.lts() && !det.jdk);
+        assert!(det.cacerts_modified.is_some());
         #[cfg(unix)]
         assert_eq!(mine[0].shared, vec!["jdk8".to_string()]);
         let _ = std::fs::remove_dir_all(&d);
