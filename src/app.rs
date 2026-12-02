@@ -35,11 +35,14 @@ struct Doc {
     hay: Vec<String>,
     /// Alias (en minúsculas) agregados desde que se abrió: se pintan de otro color.
     added: BTreeSet<String>,
+    /// Última modificación del archivo (segundos), al abrirlo o guardarlo.
+    modified: Option<i64>,
 }
 
 impl Doc {
     fn new(path: Option<PathBuf>, ks: Keystore, password: String, original: Option<Vec<u8>>) -> Doc {
-        let mut d = Doc { path, ks, password, original, dirty: false, rev: 0, hay: vec![], added: BTreeSet::new() };
+        let modified = path.as_deref().and_then(file_mtime);
+        let mut d = Doc { path, ks, password, original, dirty: false, rev: 0, hay: vec![], added: BTreeSet::new(), modified };
         d.changed(false);
         d
     }
@@ -203,6 +206,8 @@ pub struct App {
     focus_filter: bool,
     /// Alias de la entrada que se ve en el detalle.
     focus: Option<String>,
+    /// Llevar la lista hasta `focus` en el próximo fotograma.
+    scroll_focus: bool,
     /// Alias marcados con la casilla.
     checked: BTreeSet<String>,
     rename: Option<(String, String)>,
@@ -384,6 +389,7 @@ impl App {
             filter: String::new(),
             focus_filter: false,
             focus: None,
+            scroll_focus: false,
             checked: BTreeSet::new(),
             rename: None,
             dialog: None,
@@ -515,6 +521,7 @@ impl App {
             doc.ks.format = format;
             doc.password = password;
             doc.original = Some(data);
+            doc.modified = file_mtime(&path);
             doc.path = Some(path.clone());
             doc.dirty = false;
             doc.ks.verified = true;
@@ -892,6 +899,35 @@ impl App {
         let fg = self.session.list_fg.as_deref().and_then(store::parse_hex).map(rgb).or(bg.map(contrast));
         let Some(doc) = &self.doc else { return };
         let all_checked = !vis.is_empty() && vis.iter().all(|&i| self.checked.contains(&doc.ks.entries[i].alias));
+        // El archivo: cuándo se modificó y los últimos certificados agregados (clic = ir a él).
+        let recent = last_added(&doc.ks, 5);
+        let mut go: Option<String> = None;
+        if doc.modified.is_some() || !recent.is_empty() {
+            let pal = Paleta::de(ui);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(m) = doc.modified {
+                    let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    crate::icons::paint(ui.painter(), ir, Icon::Clock);
+                    ui.label(RichText::new(t!("Archivo modificado:")).small().color(pal.apagado));
+                    ui.label(RichText::new(cert::date_time(m)).small().strong().color(pal.texto));
+                    ui.label(RichText::new(format!("({})", ago(m))).small().color(pal.apagado));
+                }
+                if !recent.is_empty() {
+                    if doc.modified.is_some() {
+                        ui.add_space(10.0);
+                    }
+                    ui.label(RichText::new(t!("Últimos agregados:")).small().color(pal.apagado));
+                    for (_, alias, ts) in &recent {
+                        let b = Button::new(RichText::new(format!("{alias} · {}", cert::date(*ts))).small()).corner_radius(10.0);
+                        if ui.add(b).on_hover_text(tf!("Agregado el {fecha} ({hace}). Clic: ir a él", fecha = cert::date_time(*ts), hace = ago(*ts))).clicked() {
+                            go = Some(alias.clone());
+                        }
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
+        let scroll_to = if self.scroll_focus { self.focus.as_ref().and_then(|f| vis.iter().position(|&i| doc.ks.entries[i].alias == *f)) } else { None };
         // Encabezado.
         let w = ui.available_width();
         let cols = |x0: f32| {
@@ -924,7 +960,12 @@ impl App {
         let mut clicked = None;
         let mut toggled = None;
         let mut menu_act: Option<(String, u8)> = None;
-        ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW_H, vis.len(), |ui, range| {
+        let mut area = ScrollArea::vertical().auto_shrink([false, false]);
+        if let Some(k) = scroll_to {
+            // Que la fila quede a la vista (con dos filas de margen arriba).
+            area = area.vertical_scroll_offset(((k as f32 - 2.0) * (ROW_H + ui.spacing().item_spacing.y)).max(0.0));
+        }
+        area.show_rows(ui, ROW_H, vis.len(), |ui, range| {
             if let Some(bg) = bg {
                 ui.painter().rect_filled(ui.clip_rect(), 0.0, bg);
             }
@@ -1071,9 +1112,16 @@ impl App {
                 self.checked.insert(a);
             }
         }
+        self.scroll_focus = false;
         if let Some(a) = clicked {
             self.focus = Some(a);
             self.rename = None;
+        }
+        if let Some(a) = go {
+            self.focus = Some(a);
+            self.rename = None;
+            self.scroll_focus = true;
+            ui.ctx().request_repaint();
         }
         let ctx = ui.ctx().clone();
         match act {
@@ -1315,9 +1363,12 @@ impl App {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             for p in paths {
-                let count = std::fs::read(&p).ok().and_then(|d| Keystore::open(&d, crate::keystore::DEFAULT_PASSWORD).ok()).map(|(ks, _)| ks.entries.len());
+                let ks = std::fs::read(&p).ok().and_then(|d| Keystore::open(&d, crate::keystore::DEFAULT_PASSWORD).ok()).map(|(ks, _)| ks);
+                let count = ks.as_ref().map(|k| k.entries.len());
+                let last = ks.as_ref().and_then(|k| last_added(k, 1).into_iter().next()).map(|(_, a, t)| (a, t));
                 let writable = std::fs::OpenOptions::new().append(true).open(&p).is_ok();
-                if tx.send((p, StoreInfo { count, writable })).is_err() {
+                let modified = file_mtime(&p);
+                if tx.send((p, StoreInfo { count, writable, modified, last })).is_err() {
                     return;
                 }
                 ctx.request_repaint();
@@ -2238,7 +2289,7 @@ impl App {
                 });
                 CentralPanel::default().show(ui, |ui| {
                     let (Some(j), Some(d)) = (self.java.get(*picked), details.get(*picked)) else { return };
-                    let info = self.store_info.get(&j.path).copied();
+                    let info = self.store_info.get(&j.path).cloned();
                     ScrollArea::vertical().id_salt("javas_ficha").auto_shrink([false, false]).show(ui, |ui| {
                         ui.add_space(6.0);
                         // Cabecera: versión grande y fabricante.
@@ -2314,7 +2365,7 @@ impl App {
                                     ui.end_row();
                                 };
                                 fila(ui, t!("Modificado"), d.cacerts_modified.map(|m| format!("{}  ·  {}", crate::cert::date_time(m), ago(m))).unwrap_or_else(|| "—".into()));
-                                match info.and_then(|i| i.count) {
+                                match info.as_ref().and_then(|i| i.count) {
                                     Some(n) => fila(ui, t!("Certificados"), n.to_string()),
                                     None if info.is_some() => fila(ui, t!("Certificados"), t!("no se pudo leer con «changeit»").into()),
                                     None => fila(ui, t!("Certificados"), "…".into()),
@@ -2601,6 +2652,21 @@ impl eframe::App for App {
         self.screenshot_step(&ctx);
     }
 }
+/// Fecha de modificación de un archivo (segundos desde 1970).
+fn file_mtime(p: &Path) -> Option<i64> {
+    let t = std::fs::metadata(p).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+/// Las `n` entradas agregadas más recientemente (por la fecha que guarda el almacén):
+/// (índice, alias, segundos).
+fn last_added(ks: &Keystore, n: usize) -> Vec<(usize, String, i64)> {
+    let mut v: Vec<(usize, String, i64)> = ks.entries.iter().enumerate().filter_map(|(i, e)| Some((i, e.alias.clone(), e.added_ms? / 1000))).collect();
+    v.sort_by(|a, b| b.2.cmp(&a.2));
+    v.truncate(n);
+    v
+}
+
 /// «hoy», «hace 3 días», «hace 2 meses», «hace 4 años».
 fn ago(ts: i64) -> String {
     let d = (cert::now() - ts).div_euclid(86_400);
@@ -2727,12 +2793,16 @@ fn timeline(ui: &mut Ui, released: Option<i64>, modified: i64) {
 }
 
 /// Lo que se sabe de un almacén de la página inicial.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct StoreInfo {
     /// Certificados (con la contraseña habitual «changeit»); `None` = no se pudo leer.
     count: Option<usize>,
     /// Se puede guardar sin permisos de administrador.
     writable: bool,
+    /// Última modificación del archivo (segundos).
+    modified: Option<i64>,
+    /// El certificado agregado más recientemente: (alias, segundos).
+    last: Option<(String, i64)>,
 }
 
 struct StoreRow {
@@ -2789,13 +2859,13 @@ fn store_table(ui: &mut Ui, id: &str, rows: &[StoreRow], info: &std::collections
     Frame::new().fill(p.tarjeta).stroke(Stroke::new(1.0, p.borde)).corner_radius(10.0).inner_margin(Margin::symmetric(4, 4)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let w = ui.available_width();
-        let (c_name, c_count, c_btn) = ((w * 0.34).max(160.0), 120.0, 84.0);
-        let c_path = (w - c_name - c_count - c_btn - 24.0).max(80.0);
+        let (c_name, c_count, c_mod, c_btn) = ((w * 0.30).max(150.0), 150.0, 120.0, 84.0);
+        let c_path = (w - c_name - c_count - c_mod - c_btn - 24.0).max(80.0);
         // Cabecera.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(16.0);
-            for (t, cw) in [(t!("Almacén"), c_name), (t!("Certificados"), c_count), (t!("Ubicación"), c_path)] {
+            for (t, cw) in [(t!("Almacén"), c_name), (t!("Certificados"), c_count), (t!("Modificado"), c_mod), (t!("Ubicación"), c_path)] {
                 ui.allocate_ui_with_layout(vec2(cw, 22.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_width(cw);
                     ui.label(RichText::new(t).small().strong().color(p.apagado));
@@ -2834,8 +2904,9 @@ fn store_table(ui: &mut Ui, id: &str, rows: &[StoreRow], info: &std::collections
                     });
                 }
                 let inf = info.get(&row.path);
-                let mut count = ui.new_child(UiBuilder::new().max_rect(cell(c_name, c_count)).layout(Layout::top_down(Align::Min)));
-                count.add_space(13.0);
+                let mut count = ui.new_child(UiBuilder::new().max_rect(cell(c_name, c_count - 8.0)).layout(Layout::top_down(Align::Min)));
+                let last = inf.and_then(|i| i.last.as_ref());
+                count.add_space(if last.is_some() { 5.0 } else { 13.0 });
                 count.horizontal(|ui| match inf {
                     None => {
                         ui.spinner();
@@ -2847,7 +2918,23 @@ fn store_table(ui: &mut Ui, id: &str, rows: &[StoreRow], info: &std::collections
                         ui.label(RichText::new("—").color(p.apagado)).on_hover_text(t!("No se pudo leer con la contraseña «changeit»"));
                     }
                 });
-                let mut place = ui.new_child(UiBuilder::new().max_rect(cell(c_name + c_count, c_path)).layout(Layout::top_down(Align::Min)));
+                // El último agregado (por la fecha que guarda el almacén).
+                if let Some((alias, ts)) = last {
+                    count.add(Label::new(RichText::new(tf!("último: {alias}", alias = alias)).small().color(p.apagado)).truncate()).on_hover_text(tf!("Último certificado agregado: {alias} ({fecha})", alias = alias, fecha = cert::date_time(*ts)));
+                }
+                let mut modc = ui.new_child(UiBuilder::new().max_rect(cell(c_name + c_count, c_mod - 8.0)).layout(Layout::top_down(Align::Min)));
+                match inf.and_then(|i| i.modified) {
+                    Some(m) => {
+                        modc.add_space(5.0);
+                        modc.label(RichText::new(cert::date(m)).color(p.texto)).on_hover_text(cert::date_time(m));
+                        modc.label(RichText::new(ago(m)).small().color(p.apagado));
+                    }
+                    None => {
+                        modc.add_space(13.0);
+                        modc.label(RichText::new("—").color(p.apagado));
+                    }
+                }
+                let mut place = ui.new_child(UiBuilder::new().max_rect(cell(c_name + c_count + c_mod, c_path)).layout(Layout::top_down(Align::Min)));
                 place.add_space(14.0);
                 place.horizontal(|ui| {
                     if inf.is_some_and(|i| !i.writable) {

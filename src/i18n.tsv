@@ -427,3 +427,8 @@ no se pudo leer con «changeit»	could not be read with «changeit»	illisible a
 solo lectura: al guardar se pedirán permisos de administrador	read-only: saving will ask for administrator rights	lecture seule : l’enregistrement demandera les droits d’administrateur
 tu usuario puede modificarlo	your user can modify it	votre utilisateur peut le modifier
 {l} es un enlace a este archivo	{l} is a link to this file	{l} est un lien vers ce fichier
+Agregado el {fecha} ({hace}). Clic: ir a él	Added on {fecha} ({hace}). Click: go to it	Ajouté le {fecha} ({hace}). Clic : y aller
+Archivo modificado:	File modified:	Fichier modifié :
+Último certificado agregado: {alias} ({fecha})	Last certificate added: {alias} ({fecha})	Dernier certificat ajouté : {alias} ({fecha})
+Últimos agregados:	Recently added:	Derniers ajoutés :
+último: {alias}	last: {alias}	dernier : {alias}
