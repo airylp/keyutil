@@ -46,14 +46,14 @@ fn main() -> eframe::Result {
     // En modo captura (pruebas) la ventana no se activa: no roba el teclado.
     let testing = std::env::var_os("KEYUTIL_SCREENSHOT").is_some();
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
+        viewport: icon::con_icono(eframe::egui::ViewportBuilder::default()
             .with_active(!testing)
             .with_title("keyutil")
             .with_app_id("keyutil")
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([760.0, 460.0])
             .with_drag_and_drop(true)
-            .with_icon(std::sync::Arc::new(icon::app_icon())),
+            ),
         persist_window: !testing,
         ..Default::default()
     };
