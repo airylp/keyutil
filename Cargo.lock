@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "keyutil"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "base64 0.22.1",
  "eframe",
